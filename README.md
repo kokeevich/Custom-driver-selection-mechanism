@@ -1,44 +1,97 @@
-# Подбор водителя на заказ
+# Механизм подбора водителя на заказ
 
-Консольное решение на C# для поиска **5 ближайших водителей** к точке заказа на прямоугольной сетке `N×M`. В каждой клетке может находиться не более одного водителя. Расстояние — **манхэттенское**: `|x₁−x₂| + |y₁−y₂|`.
+**Репозиторий:** https://github.com/kokeevich/Custom-driver-selection-mechanism
+
+Решение на **C# / .NET 8**: поиск **5 ближайших водителей** к точке заказа на прямоугольной сетке `N×M`. В каждой клетке — не более одного водителя. Расстояние — **манхэттенское**: `|x₁−x₂| + |y₁−y₂|`.
+
+## Соответствие заданию
+
+| Требование | Реализация |
+|------------|------------|
+| Сетка N×M, координаты 0 ≤ X < N, 0 ≤ Y < M | `GridMap` |
+| Уникальный ID водителя, добавление/изменение позиции | `GridMap.SetDriverPosition` |
+| Не менее 3 алгоритмов поиска 5 ближайших | 4 алгоритма в `Algorithms/` |
+| Сравнение производительности (Benchmark) | `DriverMatching.Benchmarks` |
+| Скриншот результатов в README | `docs/benchmark-results.png` |
+| Покрытие тестами (NUnit) | `DriverMatching.Tests` (26 тестов) |
+
+## Требования
+
+- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
+
+Проверка:
+
+```bash
+dotnet --version
+```
+
+## Быстрый старт
+
+```bash
+git clone https://github.com/kokeevich/Custom-driver-selection-mechanism.git
+cd Custom-driver-selection-mechanism
+dotnet restore
+dotnet build
+dotnet test
+```
+
+Ожидаемый результат тестов: **26 пройдено, 0 провалено**.
 
 ## Структура решения
 
-| Проект | Назначение |
-|--------|------------|
-| `src/DriverMatching.Core` | Сетка `GridMap`, модели, 4 алгоритма поиска |
-| `tests/DriverMatching.Tests` | NUnit-тесты |
-| `benchmarks/DriverMatching.Benchmarks` | Сравнение производительности (BenchmarkDotNet) |
+```
+DriverMatching.sln
+├── src/DriverMatching.Core/          # Сетка, модели, алгоритмы
+├── tests/DriverMatching.Tests/       # NUnit-тесты
+└── benchmarks/DriverMatching.Benchmarks/  # BenchmarkDotNet
+```
 
 ## Алгоритмы
 
-1. **BruteForceFullSort** — полный перебор водителей и сортировка по дистанции.
-2. **BruteForceTopKHeap** — перебор с поддержкой top-5 через max-heap фиксированного размера.
-3. **SpatialGrid** — пространственная сетка блоков с расширением по кольцам и ранним выходом.
-4. **KdTree** — KD-дерево с отсечением ветвей для манхэттенской метрики.
+Все реализуют `INearestDriverFinder` и возвращают одинаковый результат (проверяется тестом `AllAlgorithms_ReturnSameResult`).
 
-Все алгоритмы реализуют интерфейс `INearestDriverFinder` и возвращают одинаковый результат (проверяется тестами).
+| Алгоритм | Файл | Идея |
+|----------|------|------|
+| **BruteForceFullSort** | `BruteForceFullSortFinder.cs` | Полный перебор + сортировка |
+| **BruteForceTopKHeap** | `BruteForceTopKHeapFinder.cs` | Перебор + top-5 через heap |
+| **SpatialGrid** | `SpatialGridFinder.cs` | Пространственная сетка блоков |
+| **KdTree** | `KdTreeFinder.cs` | KD-дерево, манхэттенская метрика |
 
-## API
+## Пример использования API
 
 ```csharp
+using DriverMatching.Core;
+using DriverMatching.Core.Algorithms;
+
 var map = new GridMap(width: 100, height: 100);
 map.SetDriverPosition(driverId: 42, x: 10, y: 20);
 
-var finder = new BruteForceTopKHeapFinder();
+INearestDriverFinder finder = new BruteForceTopKHeapFinder();
 var nearest = finder.FindNearest(map, orderX: 15, orderY: 18, count: 5);
+
+foreach (var driver in nearest)
+    Console.WriteLine($"Водитель #{driver.DriverId}, дистанция: {driver.Distance}");
 ```
 
-## Запуск
+## Запуск бенчмарков
 
 ```bash
-dotnet test
 dotnet run -c Release --project benchmarks/DriverMatching.Benchmarks
+```
+
+> Запуск занимает около **1–2 минут**. Используйте конфигурацию **Release** — в Debug результаты некорректны.
+
+В конце в консоли появится таблица **Summary** с колонками `Mean` (время одного поиска) и `Ratio` (отношение к baseline).
+
+Сохранить вывод в файл:
+
+```bash
+dotnet run -c Release --project benchmarks/DriverMatching.Benchmarks > docs/my-benchmark-run.txt
 ```
 
 ## Результаты BenchmarkDotNet
 
-Условия: сетка **1000×1000**, заказ в `(500, 500)`, случайное размещение водителей без коллизий.
+Условия: сетка **1000×1000**, заказ в `(500, 500)`, случайное размещение водителей.
 
 ![Результаты BenchmarkDotNet](docs/benchmark-results.png)
 
@@ -49,9 +102,7 @@ dotnet run -c Release --project benchmarks/DriverMatching.Benchmarks
 | SpatialGrid | 69.83 µs | 3.31 | 1.32 ms | 3.55 |
 | KdTree | 705.16 µs | 33.42 | 14.06 ms | 37.74 |
 
-> **Вывод:** при текущей реализации (пересборка индекса на каждый запрос) быстрее всего **BruteForceTopKHeap** — он не сортирует весь список, а удерживает только top-5. **SpatialGrid** и **KdTree** выгодны при кэшировании структуры между запросами; в бенчмарке они пересоздаются заново, поэтому проигрывают полному перебору.
-
-Полный лог: [docs/benchmark-results.txt](docs/benchmark-results.txt)
+**Вывод:** быстрее всего **BruteForceTopKHeap** — не сортирует весь список. **SpatialGrid** и **KdTree** пересобирают индекс на каждый запрос; при кэшировании между запросами они могут быть выгоднее на больших картах.
 
 ## Тесты
 
@@ -59,4 +110,4 @@ dotnet run -c Release --project benchmarks/DriverMatching.Benchmarks
 dotnet test --verbosity normal
 ```
 
-Покрыты: операции `GridMap`, корректность top-5 для каждого алгоритма, совпадение результатов между алгоритмами, разрешение ничьих по `DriverId`.
+Покрыто: `GridMap`, корректность top-5 для каждого алгоритма, согласованность результатов, разрешение ничьих по `DriverId`.

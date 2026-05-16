@@ -1,5 +1,25 @@
+## Build
 bin/
 obj/
+out/
+
+## IDE
 .vs/
+.vscode/
 *.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+## BenchmarkDotNet
 BenchmarkDotNet.Artifacts/
+
+## Test artifacts
+TestResults/
+*.trx
+nunit_random_seed.tmp
+CoverletSourceRootsMapping_*
+
+## OS
+Thumbs.db
+.DS_Store
