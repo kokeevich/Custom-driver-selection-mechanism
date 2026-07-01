@@ -14,6 +14,12 @@
 | Сравнение производительности (Benchmark) | `DriverMatching.Benchmarks` |
 | Скриншот результатов в README | `docs/benchmark-results.png` |
 | Покрытие тестами (NUnit) | `DriverMatching.Tests` (26 тестов) |
+| ASP.NET Web API с эндпоинтами | `DriverMatching.Api` |
+| Размеры карты из `appsettings.json` | `MapSettings` → `N`, `M` |
+| Лимит параллельных запросов из `appsettings.json` | `Settings` → `ParallelLimit` |
+| Собственный middleware для ограничения параллелизма | `ParallelLimitMiddleware` |
+| Случайный выбор водителя через удалённый API | `randomnumberapi.com` + fallback на `System.Random` |
+| Swagger UI | доступен на `http://localhost:5000/` |
 
 ## Требования
 
@@ -41,8 +47,16 @@ dotnet test
 
 ```
 DriverMatching.sln
-├── src/DriverMatching.Core/          # Сетка, модели, алгоритмы
-├── tests/DriverMatching.Tests/       # NUnit-тесты
+├── src/
+│   ├── DriverMatching.Core/           # Сетка, модели, алгоритмы
+│   └── DriverMatching.Api/            # ASP.NET Web API
+│       ├── Controllers/               # DriversController, OrdersController
+│       ├── Middleware/                # ParallelLimitMiddleware
+│       ├── Models/                    # Request/Response DTO
+│       ├── Services/                  # DriverMapService, RandomNumberService, RouteBuilder
+│       ├── Settings/                  # MapSettings, AppSettings
+│       └── appsettings.json
+├── tests/DriverMatching.Tests/        # NUnit-тесты
 └── benchmarks/DriverMatching.Benchmarks/  # BenchmarkDotNet
 ```
 
@@ -57,21 +71,83 @@ DriverMatching.sln
 | **SpatialGrid** | `SpatialGridFinder.cs` | Пространственная сетка блоков |
 | **KdTree** | `KdTreeFinder.cs` | KD-дерево, манхэттенская метрика |
 
-## Пример использования API
+В Web API используется **BruteForceTopKHeap** как наиболее производительный по результатам бенчмарков.
 
-```csharp
-using DriverMatching.Core;
-using DriverMatching.Core.Algorithms;
+## Запуск Web API
 
-var map = new GridMap(width: 100, height: 100);
-map.SetDriverPosition(driverId: 42, x: 10, y: 20);
-
-INearestDriverFinder finder = new BruteForceTopKHeapFinder();
-var nearest = finder.FindNearest(map, orderX: 15, orderY: 18, count: 5);
-
-foreach (var driver in nearest)
-    Console.WriteLine($"Водитель #{driver.DriverId}, дистанция: {driver.Distance}");
+```bash
+dotnet run --project src/DriverMatching.Api/DriverMatching.Api.csproj
 ```
+
+Swagger UI откроется по адресу: **http://localhost:5000/**
+
+### Настройки (`appsettings.json`)
+
+```json
+{
+  "MapSettings": {
+    "N": 1000,
+    "M": 1000
+  },
+  "Settings": {
+    "ParallelLimit": 10
+  }
+}
+```
+
+- `N`, `M` — размеры карты (0 ≤ X < N, 0 ≤ Y < M)
+- `ParallelLimit` — максимальное число одновременно обрабатываемых запросов; при превышении возвращается `503 Service Unavailable`
+
+### Эндпоинты
+
+| Метод | URL | Описание |
+|-------|-----|----------|
+| `POST` | `/api/drivers/position` | Добавить или изменить координаты водителя |
+| `POST` | `/api/orders/find-driver` | Подобрать ближайшего водителя на заказ |
+
+## Тестовые данные для проверки всех сценариев
+
+> Карта 1000×1000. Перед каждой группой сценариев — чистый запуск сервиса.
+
+### POST `/api/drivers/position` — добавление и изменение координат
+
+| # | Описание | Тело запроса | Ожидаемый HTTP | Ожидаемый ответ |
+|---|----------|-------------|----------------|-----------------|
+| 1 | Добавить нового водителя | `{"driverId":1,"x":10,"y":20}` | 200 | `"Координаты успешно добавлены"` |
+| 2 | Добавить второго водителя | `{"driverId":2,"x":50,"y":50}` | 200 | `"Координаты успешно добавлены"` |
+| 3 | Изменить координаты водителя 1 | `{"driverId":1,"x":15,"y":25}` | 200 | `"Координаты успешно изменены"` |
+| 4 | Координата X отрицательная | `{"driverId":3,"x":-1,"y":0}` | 400 | `"Координаты некорректны"` |
+| 5 | Координата X равна N (вне границы) | `{"driverId":3,"x":1000,"y":0}` | 400 | `"Координаты некорректны"` |
+| 6 | Координата Y отрицательная | `{"driverId":3,"x":0,"y":-1}` | 400 | `"Координаты некорректны"` |
+| 7 | Координата Y равна M (вне границы) | `{"driverId":3,"x":0,"y":1000}` | 400 | `"Координаты некорректны"` |
+| 8 | Клетка занята другим водителем | `{"driverId":4,"x":50,"y":50}` | 409 | `"Здесь уже находится другой водитель"` |
+| 9 | Водитель пытается встать на свою же клетку (no-op) | `{"driverId":2,"x":50,"y":50}` | 200 | `"Координаты успешно изменены"` |
+| 10 | Водитель уходит за пределы карты — старая позиция удаляется | `{"driverId":2,"x":9999,"y":9999}` → затем `{"driverId":5,"x":50,"y":50}` | 400 → 200 | `"Координаты некорректны"` → `"Координаты успешно добавлены"` (клетка 50,50 освободилась) |
+| 11 | Граничные корректные координаты (0,0) | `{"driverId":10,"x":0,"y":0}` | 200 | `"Координаты успешно добавлены"` |
+| 12 | Граничные корректные координаты (999,999) | `{"driverId":11,"x":999,"y":999}` | 200 | `"Координаты успешно добавлены"` |
+
+### POST `/api/orders/find-driver` — подбор водителя
+
+> Предварительно добавьте водителей: `(1,10,20)`, `(2,12,20)`, `(3,10,22)`, `(4,8,20)`, `(5,10,18)`
+
+| # | Описание | Тело запроса | Ожидаемый HTTP | Ожидаемый ответ |
+|---|----------|-------------|----------------|-----------------|
+| 13 | Найти водителя на корректный заказ | `{"orderId":100,"x":10,"y":20}` | 200 | JSON с `driverId`, `driverX`, `driverY`, `routeLength`, `route` |
+| 14 | `routeLength` соответствует манхэттенскому расстоянию | Тот же запрос | 200 | `routeLength = |driverX-10| + |driverY-20|` |
+| 15 | Маршрут начинается с позиции водителя и заканчивается на заказе | Тот же запрос | 200 | `route[0] = {driverX, driverY}`, `route[last] = {10, 20}` |
+| 16 | Координата X заказа отрицательная | `{"orderId":101,"x":-1,"y":10}` | 400 | `"Координаты некорректны"` |
+| 17 | Координата X заказа равна N | `{"orderId":102,"x":1000,"y":10}` | 400 | `"Координаты некорректны"` |
+| 18 | Координата Y заказа отрицательная | `{"orderId":103,"x":10,"y":-1}` | 400 | `"Координаты некорректны"` |
+| 19 | Координата Y заказа равна M | `{"orderId":104,"x":10,"y":1000}` | 400 | `"Координаты некорректны"` |
+| 20 | Нет водителей на карте (чистый запуск) | `{"orderId":105,"x":10,"y":10}` | 404 | `"Свободных водителей нет"` |
+| 21 | Единственный водитель на карте | Добавить `(99,5,5)`, запрос `{"orderId":106,"x":7,"y":8}` | 200 | `driverId=99`, `routeLength=5` |
+
+### Ограничение параллельных запросов (ParallelLimit)
+
+| # | Описание | Действие | Ожидаемый HTTP |
+|---|----------|----------|----------------|
+| 22 | Запрос в пределах лимита | Установить `ParallelLimit=1`, отправить 1 запрос | 200 / 400 (нормальная обработка) |
+| 23 | Превышение лимита | Установить `ParallelLimit=1`, одновременно отправить 2 запроса | Второй получает `503 Service Unavailable` |
 
 ## Запуск бенчмарков
 
@@ -80,14 +156,6 @@ dotnet run -c Release --project benchmarks/DriverMatching.Benchmarks
 ```
 
 > Запуск занимает около **1–2 минут**. Используйте конфигурацию **Release** — в Debug результаты некорректны.
-
-В конце в консоли появится таблица **Summary** с колонками `Mean` (время одного поиска) и `Ratio` (отношение к baseline).
-
-Сохранить вывод в файл:
-
-```bash
-dotnet run -c Release --project benchmarks/DriverMatching.Benchmarks > docs/my-benchmark-run.txt
-```
 
 ## Результаты BenchmarkDotNet
 
@@ -110,4 +178,6 @@ dotnet run -c Release --project benchmarks/DriverMatching.Benchmarks > docs/my-b
 dotnet test --verbosity normal
 ```
 
-Покрыто: `GridMap`, корректность top-5 для каждого алгоритма, согласованность результатов, разрешение ничьих по `DriverId`.
+Результат: **26 пройдено, 0 провалено**.
+
+Покрыто: `GridMap`, корректность top-5 для каждого алгоритма, согласованность результатов, разрешение ничьих по `DriverId`, игнорирование удалённых водителей.
